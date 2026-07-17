@@ -1,0 +1,723 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>WAKE — Live Position Instrument</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#050a0a;
+    --panel:#0b1414;
+    --panel-2:#0f1c1c;
+    --line: rgba(0,229,168,0.14);
+    --signal:#00e5a8;
+    --signal-dim: rgba(0,229,168,0.35);
+    --amber:#ffb454;
+    --danger:#ff5d5d;
+    --text:#e8fbf4;
+    --text-dim:#7fa89d;
+    --mono: 'Space Mono', monospace;
+    --sans: 'Inter', sans-serif;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{
+    margin:0; padding:0; height:100%; width:100%; overflow:hidden;
+    background:var(--bg); color:var(--text); font-family:var(--sans);
+  }
+  #app{position:fixed; inset:0;}
+
+  /* ---------- BOOT SCREEN ---------- */
+  #boot{
+    position:fixed; inset:0; z-index:500;
+    display:flex; flex-direction:column; align-items:center; justify-content:center;
+    background:
+      radial-gradient(ellipse at 50% 40%, rgba(0,229,168,0.06), transparent 60%),
+      var(--bg);
+    text-align:center; padding:24px;
+  }
+  .sweep-wrap{position:relative; width:180px; height:180px; margin-bottom:28px;}
+  .sweep-ring{position:absolute; inset:0; border-radius:50%; border:1px solid var(--line);}
+  .sweep-ring.r2{inset:24px; border-radius:50%;}
+  .sweep-ring.r3{inset:48px; border-radius:50%;}
+  .sweep-dot{position:absolute; top:50%; left:50%; width:6px; height:6px; margin:-3px; border-radius:50%; background:var(--signal); box-shadow:0 0 12px 2px var(--signal);}
+  .sweep-arm{
+    position:absolute; inset:0; border-radius:50%;
+    background:conic-gradient(from 0deg, rgba(0,229,168,0.55), transparent 28%);
+    animation:spin 2.6s linear infinite;
+  }
+  @media (prefers-reduced-motion:reduce){ .sweep-arm{animation:none;} }
+  @keyframes spin{ to{ transform:rotate(360deg);} }
+  #boot h1{
+    font-family:var(--mono); font-size:15px; letter-spacing:0.35em; text-transform:uppercase;
+    margin:0 0 8px; color:var(--signal); font-weight:700;
+  }
+  #boot p{ font-size:14px; color:var(--text-dim); max-width:320px; line-height:1.6; margin:0 0 28px;}
+  #startBtn{
+    font-family:var(--mono); font-size:13px; letter-spacing:0.15em; text-transform:uppercase;
+    background:var(--signal); color:#04120e; border:none; padding:16px 30px; border-radius:3px;
+    cursor:pointer; font-weight:700; box-shadow:0 0 24px rgba(0,229,168,0.35);
+    transition:transform .15s ease, box-shadow .15s ease;
+  }
+  #startBtn:hover{ transform:translateY(-1px); box-shadow:0 0 30px rgba(0,229,168,0.5);}
+  #startBtn:active{ transform:translateY(0);}
+  #startBtn:focus-visible{ outline:2px solid var(--signal); outline-offset:3px;}
+  #bootStatus{ margin-top:18px; font-family:var(--mono); font-size:11px; color:var(--text-dim); min-height:16px; letter-spacing:0.05em;}
+  #bootStatus.err{ color:var(--danger); max-width:320px;}
+
+  /* ---------- MAP ---------- */
+  #mapStage{ position:fixed; inset:0; overflow:hidden; background:#0a1212; }
+  #map{
+    position:absolute; top:50%; left:50%; width:180vmax; height:180vmax;
+    transform:translate(-50%,-50%) rotate(0deg);
+    transform-origin:center center;
+    transition:transform .25s linear;
+  }
+  #map.no-anim{ transition:none; }
+
+  /* user marker */
+  .wake-marker{ position:relative; width:22px; height:22px; }
+  .wake-core{
+    position:absolute; top:50%; left:50%; width:14px; height:14px; margin:-7px;
+    background:var(--signal); border-radius:50%; border:2px solid #04120e;
+    box-shadow:0 0 10px 2px rgba(0,229,168,0.7);
+  }
+  .wake-heading{
+    position:absolute; top:50%; left:50%; width:0; height:0; margin:-32px 0 0 -8px;
+    border-left:8px solid transparent; border-right:8px solid transparent;
+    border-bottom:16px solid var(--signal); opacity:0.9;
+    transform-origin:8px 32px;
+    filter:drop-shadow(0 0 4px rgba(0,229,168,0.8));
+  }
+  .wake-pulse{
+    position:absolute; top:50%; left:50%; width:14px; height:14px; margin:-7px;
+    border-radius:50%; border:2px solid var(--signal); opacity:0.6;
+    animation:pulse 2s ease-out infinite;
+  }
+  @media (prefers-reduced-motion:reduce){ .wake-pulse{ animation:none; display:none;} }
+  @keyframes pulse{
+    0%{ transform:scale(1); opacity:0.65;}
+    100%{ transform:scale(3.4); opacity:0;}
+  }
+
+  /* ---------- HUD OVERLAY ---------- */
+  .hud{ position:fixed; z-index:200; pointer-events:none; }
+  .hud > *{ pointer-events:auto; }
+
+  #topbar{
+    top:0; left:0; right:0; padding:14px 16px 0;
+    display:flex; justify-content:space-between; align-items:flex-start; gap:10px;
+  }
+  .coord-panel{
+    background:rgba(11,20,20,0.82); backdrop-filter:blur(6px);
+    border:1px solid var(--line); border-radius:6px; padding:10px 14px;
+    font-family:var(--mono); font-size:12px; line-height:1.7; color:var(--text);
+    min-width:158px;
+  }
+  .coord-panel .lbl{ color:var(--text-dim); font-size:9px; letter-spacing:0.12em; text-transform:uppercase; }
+  .coord-panel .val{ color:var(--signal); font-weight:700; }
+  .status-chip{
+    display:inline-flex; align-items:center; gap:6px; font-family:var(--mono); font-size:10px;
+    letter-spacing:0.1em; text-transform:uppercase; color:var(--text-dim);
+    background:rgba(11,20,20,0.82); border:1px solid var(--line); border-radius:20px; padding:6px 12px;
+  }
+  .status-dot{ width:7px; height:7px; border-radius:50%; background:var(--signal); box-shadow:0 0 6px var(--signal); }
+  .status-dot.stale{ background:var(--amber); box-shadow:0 0 6px var(--amber); animation:blink 1.2s infinite; }
+  @keyframes blink{ 50%{ opacity:0.3; } }
+
+  /* compass rose, top-right */
+  #compassWrap{
+    position:relative; width:76px; height:76px; flex-shrink:0;
+    background:rgba(11,20,20,0.82); backdrop-filter:blur(6px);
+    border:1px solid var(--line); border-radius:50%;
+  }
+  #compassRose{
+    position:absolute; inset:6px; border-radius:50%;
+    transition:transform .2s linear;
+  }
+  #compassRose svg{ width:100%; height:100%; display:block; }
+  #compassWrap .fixed-arrow{
+    position:absolute; top:2px; left:50%; transform:translateX(-50%);
+    width:0; height:0; border-left:5px solid transparent; border-right:5px solid transparent;
+    border-bottom:8px solid var(--amber); z-index:2;
+  }
+  #headingReadout{
+    position:absolute; bottom:-20px; left:50%; transform:translateX(-50%);
+    font-family:var(--mono); font-size:10px; color:var(--text-dim); white-space:nowrap;
+  }
+
+  /* stats dock, bottom */
+  #statsDock{
+    bottom:0; left:0; right:0; padding:0 12px 14px;
+    display:flex; justify-content:center;
+  }
+  #stats{
+    background:rgba(11,20,20,0.88); backdrop-filter:blur(6px);
+    border:1px solid var(--line); border-radius:10px;
+    padding:12px 8px; width:100%; max-width:520px;
+    display:grid; grid-template-columns:repeat(4,1fr); gap:4px;
+  }
+  .stat{ text-align:center; padding:4px 2px; }
+  .stat .lbl{ font-size:9px; letter-spacing:0.1em; text-transform:uppercase; color:var(--text-dim); }
+  .stat .val{ font-family:var(--mono); font-size:15px; font-weight:700; color:var(--text); margin-top:2px; }
+  .stat .unit{ font-size:9px; color:var(--text-dim); margin-left:2px; }
+
+  /* right-side controls */
+  #controls{
+    top:50%; right:14px; transform:translateY(-50%);
+    display:flex; flex-direction:column; gap:10px;
+  }
+  .ctrl-btn{
+    width:44px; height:44px; border-radius:50%; border:1px solid var(--line);
+    background:rgba(11,20,20,0.85); color:var(--signal); font-family:var(--mono);
+    font-size:18px; display:flex; align-items:center; justify-content:center;
+    cursor:pointer; backdrop-filter:blur(6px);
+  }
+  .ctrl-btn:active{ background:rgba(0,229,168,0.18); }
+  .ctrl-btn:focus-visible{ outline:2px solid var(--signal); outline-offset:2px; }
+  .ctrl-btn.active{ background:var(--signal); color:#04120e; }
+  .ctrl-btn svg{ width:20px; height:20px; }
+
+  /* mode toggle pill, bottom, above stats */
+  #modeWrap{ bottom:118px; left:0; right:0; display:flex; justify-content:center; }
+  .mode-pill{
+    display:flex; background:rgba(11,20,20,0.88); border:1px solid var(--line); border-radius:20px;
+    padding:3px; backdrop-filter:blur(6px); font-family:var(--mono); font-size:10px; letter-spacing:0.08em;
+  }
+  .mode-pill button{
+    border:none; background:transparent; color:var(--text-dim); padding:7px 14px; border-radius:16px;
+    cursor:pointer; text-transform:uppercase; font-family:inherit; font-size:inherit;
+  }
+  .mode-pill button.active{ background:var(--signal); color:#04120e; font-weight:700; }
+  .mode-pill button:focus-visible{ outline:2px solid var(--signal); outline-offset:1px; }
+
+  #errBanner{
+    display:none; position:fixed; top:14px; left:50%; transform:translateX(-50%); z-index:600;
+    background:rgba(255,93,93,0.14); border:1px solid var(--danger); color:#ffd6d6;
+    font-family:var(--mono); font-size:11px; padding:8px 16px; border-radius:20px; max-width:80vw; text-align:center;
+  }
+
+  .leaflet-control-attribution{ background:rgba(5,10,10,0.7) !important; color:var(--text-dim) !important; font-size:9px !important; }
+  .leaflet-control-attribution a{ color:var(--signal) !important; }
+
+  /* ---------- LAYER PICKER ---------- */
+  #layerPanel{
+    position:absolute; bottom:56px; right:0;
+    background:rgba(11,20,20,0.92); backdrop-filter:blur(6px);
+    border:1px solid var(--line); border-radius:10px; padding:6px;
+    display:none; flex-direction:column; gap:4px; width:150px;
+  }
+  #layerPanel.open{ display:flex; }
+  .layer-opt{
+    display:flex; align-items:center; gap:9px; width:100%;
+    background:transparent; border:none; border-radius:6px; padding:8px 9px;
+    cursor:pointer; text-align:left; color:var(--text); font-family:var(--sans); font-size:12px;
+  }
+  .layer-opt:hover{ background:rgba(0,229,168,0.1); }
+  .layer-opt.active{ background:rgba(0,229,168,0.16); color:var(--signal); font-weight:600; }
+  .layer-opt .swatch{
+    width:22px; height:22px; border-radius:5px; flex-shrink:0; border:1px solid var(--line);
+    background-size:cover; background-position:center;
+  }
+  .swatch.sat{ background:linear-gradient(135deg,#2b3a2f,#5a6b45 40%,#3d4a35); }
+  .swatch.street{ background:linear-gradient(135deg,#e8e4d8,#c7d9c0 50%,#e0d9c8); }
+  .swatch.terrain{ background:linear-gradient(135deg,#c9b896,#a3c299 50%,#8fae7a); }
+  .swatch.lines{ background:#04120e; position:relative; overflow:hidden; }
+  .swatch.lines::before{ content:''; position:absolute; inset:0; background:
+    repeating-linear-gradient(0deg, rgba(0,229,168,0.5) 0 1px, transparent 1px 6px),
+    repeating-linear-gradient(90deg, rgba(0,229,168,0.5) 0 1px, transparent 1px 6px); }
+  #layerBtn{ position:relative; }
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div id="mapStage"><div id="map"></div></div>
+
+  <div id="errBanner"></div>
+
+  <div class="hud" id="topbar">
+    <div class="coord-panel" id="coordPanel">
+      <div><span class="lbl">LAT</span> <span class="val" id="latVal">—</span></div>
+      <div><span class="lbl">LON</span> <span class="val" id="lonVal">—</span></div>
+      <div style="margin-top:4px;"><span class="status-chip"><span class="status-dot" id="statusDot"></span><span id="statusText">ACQUIRING</span></span></div>
+    </div>
+    <div id="compassWrap" aria-label="Compass heading">
+      <div class="fixed-arrow"></div>
+      <div id="compassRose">
+        <svg viewBox="0 0 100 100">
+          <circle cx="50" cy="50" r="46" fill="none" stroke="rgba(0,229,168,0.25)" stroke-width="1"/>
+          <text x="50" y="14" text-anchor="middle" fill="#00e5a8" font-family="Space Mono" font-size="11" font-weight="700">N</text>
+          <text x="50" y="94" text-anchor="middle" fill="#7fa89d" font-family="Space Mono" font-size="9">S</text>
+          <text x="10" y="54" text-anchor="middle" fill="#7fa89d" font-family="Space Mono" font-size="9">W</text>
+          <text x="90" y="54" text-anchor="middle" fill="#7fa89d" font-family="Space Mono" font-size="9">E</text>
+        </svg>
+      </div>
+      <div id="headingReadout">—°</div>
+    </div>
+  </div>
+
+  <div class="hud" id="controls">
+    <button class="ctrl-btn" id="zoomIn" aria-label="Zoom in">+</button>
+    <button class="ctrl-btn" id="zoomOut" aria-label="Zoom out">−</button>
+    <button class="ctrl-btn" id="recenterBtn" aria-label="Recenter on my position">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>
+    </button>
+    <button class="ctrl-btn" id="trailBtn" aria-label="Toggle trail visibility">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 17c4-8 8 4 12-4 2-4 4-4 6-2"/></svg>
+    </button>
+    <button class="ctrl-btn" id="layerBtn" aria-label="Change map style" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 22 8.5 12 15 2 8.5 12 2"/><polyline points="2 15.5 12 22 22 15.5"/></svg>
+      <div id="layerPanel" role="menu">
+        <button class="layer-opt active" data-layer="satellite" role="menuitem"><span class="swatch sat"></span>Satellite</button>
+        <button class="layer-opt" data-layer="streets" role="menuitem"><span class="swatch street"></span>Streets</button>
+        <button class="layer-opt" data-layer="terrain" role="menuitem"><span class="swatch terrain"></span>Terrain</button>
+        <button class="layer-opt" data-layer="lines" role="menuitem"><span class="swatch lines"></span>Lines</button>
+      </div>
+    </button>
+  </div>
+
+  <div class="hud" id="modeWrap">
+    <div class="mode-pill">
+      <button id="modeExplore" class="active">Explore</button>
+      <button id="modeFollow">Follow</button>
+    </div>
+  </div>
+
+  <div class="hud" id="statsDock">
+    <div id="stats">
+      <div class="stat"><div class="lbl">Speed</div><div class="val"><span id="speedVal">0.0</span><span class="unit">km/h</span></div></div>
+      <div class="stat"><div class="lbl">Heading</div><div class="val" id="headVal">—</div></div>
+      <div class="stat"><div class="lbl">Distance</div><div class="val"><span id="distVal">0.00</span><span class="unit">km</span></div></div>
+      <div class="stat"><div class="lbl">Accuracy</div><div class="val"><span id="accVal">—</span><span class="unit">m</span></div></div>
+    </div>
+  </div>
+
+  <div id="boot">
+    <div class="sweep-wrap">
+      <div class="sweep-arm"></div>
+      <div class="sweep-ring"></div>
+      <div class="sweep-ring r2"></div>
+      <div class="sweep-ring r3"></div>
+      <div class="sweep-dot"></div>
+    </div>
+    <h1>Wake</h1>
+    <p>A live position instrument. It needs GPS to track you on the map, and your device's compass to orient it as you turn.</p>
+    <button id="startBtn">Initialize Tracking</button>
+    <div id="bootStatus"></div>
+  </div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+  "use strict";
+
+  // ---------- state ----------
+  var map, userMarker, accCircle, headingArrowEl, trailLine;
+  var trailPoints = [];       // [ [lat,lon], ... ]
+  var trailVisible = true;
+  var totalDistanceM = 0;
+  var lastFix = null;         // {lat,lon,t}
+  var dispLat = null, dispLon = null; // filtered display position (output of Kalman filter)
+  var lastTrailLat = null, lastTrailLon = null;
+
+  // ---------- GPS Kalman filter ----------
+  // Standard 2D position filter: uncertainty grows with elapsed time (so it
+  // stays responsive to real movement/turns), and each new fix is blended in
+  // weighted by how confident it is (accuracy) vs. how confident we currently
+  // are. Fixes that disagree only within GPS noise get mostly absorbed;
+  // fixes that disagree by more than noise (real movement) pull hard.
+  function GpsKalman(processNoise){
+    this.Q = processNoise;   // assumed movement noise, meters/sec — higher = trusts new fixes faster
+    this.variance = -1;      // current position uncertainty, m^2
+    this.lat = 0; this.lon = 0; this.t = 0;
+  }
+  GpsKalman.prototype.update = function(lat, lon, accuracy, tMs){
+    var acc = Math.max(accuracy, 2);
+    if(this.variance < 0){
+      this.t = tMs; this.lat = lat; this.lon = lon; this.variance = acc*acc;
+      return {lat:this.lat, lon:this.lon, acc:acc};
+    }
+    var dt = Math.max((tMs - this.t)/1000, 0);
+    this.t = tMs;
+    // a very large jump (e.g. GPS re-lock after a gap) — snap instead of dragging slowly
+    var jump = 0;
+    if(dt > 0){
+      var approxDist = 111320 * Math.sqrt(Math.pow(lat-this.lat,2)+Math.pow((lon-this.lon)*Math.cos(lat*Math.PI/180),2));
+      jump = approxDist;
+    }
+    if(jump > 120){
+      this.lat = lat; this.lon = lon; this.variance = acc*acc;
+      return {lat:this.lat, lon:this.lon, acc:acc};
+    }
+    this.variance += dt * this.Q * this.Q; // uncertainty grows the longer we haven't checked
+    var K = this.variance / (this.variance + acc*acc);
+    this.lat += K * (lat - this.lat);
+    this.lon += K * (lon - this.lon);
+    this.variance = (1 - K) * this.variance;
+    return {lat:this.lat, lon:this.lon, acc:Math.sqrt(this.variance)};
+  };
+  var gpsFilter = new GpsKalman(2.2); // assumes ~2.2 m/s (brisk walking pace) of expected movement noise
+  var lastHeading = 0;        // smoothed device heading, degrees
+  var mode = "explore";       // explore | follow
+  var tileLayers = {};        // key -> L.tileLayer
+  var activeLayer = "satellite";
+  var watchId = null;
+  var firstFix = true;
+  var lastFixTime = 0;
+  var staleCheckInterval = null;
+
+  var els = {
+    boot: document.getElementById('boot'),
+    bootStatus: document.getElementById('bootStatus'),
+    startBtn: document.getElementById('startBtn'),
+    errBanner: document.getElementById('errBanner'),
+    latVal: document.getElementById('latVal'),
+    lonVal: document.getElementById('lonVal'),
+    statusDot: document.getElementById('statusDot'),
+    statusText: document.getElementById('statusText'),
+    speedVal: document.getElementById('speedVal'),
+    headVal: document.getElementById('headVal'),
+    distVal: document.getElementById('distVal'),
+    accVal: document.getElementById('accVal'),
+    compassRose: document.getElementById('compassRose'),
+    headingReadout: document.getElementById('headingReadout'),
+    mapEl: document.getElementById('map'),
+    modeExplore: document.getElementById('modeExplore'),
+    modeFollow: document.getElementById('modeFollow'),
+    trailBtn: document.getElementById('trailBtn'),
+  };
+
+  function showError(msg){
+    els.errBanner.textContent = msg;
+    els.errBanner.style.display = 'block';
+    setTimeout(function(){ els.errBanner.style.display = 'none'; }, 5000);
+  }
+
+  // ---------- haversine distance in meters ----------
+  function haversine(lat1, lon1, lat2, lon2){
+    var R = 6371000;
+    var dLat = (lat2-lat1) * Math.PI/180;
+    var dLon = (lon2-lon1) * Math.PI/180;
+    var a = Math.sin(dLat/2)*Math.sin(dLat/2) +
+            Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180) *
+            Math.sin(dLon/2)*Math.sin(dLon/2);
+    var c = 2*Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R*c;
+  }
+
+  function bearing(lat1, lon1, lat2, lon2){
+    var y = Math.sin((lon2-lon1)*Math.PI/180) * Math.cos(lat2*Math.PI/180);
+    var x = Math.cos(lat1*Math.PI/180)*Math.sin(lat2*Math.PI/180) -
+            Math.sin(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.cos((lon2-lon1)*Math.PI/180);
+    var brng = Math.atan2(y,x) * 180/Math.PI;
+    return (brng+360)%360;
+  }
+
+  function cardinal(deg){
+    var dirs = ['N','NNE','NE','ENE','E','ESE','SE','SSE','S','SSW','SW','WSW','W','WNW','NW','NNW'];
+    return dirs[Math.round(deg/22.5)%16];
+  }
+
+  // ---------- map init ----------
+  function initMap(lat, lon){
+    map = L.map('map', {
+      zoomControl:false,
+      attributionControl:true,
+      center:[lat, lon],
+      zoom:17,
+      maxZoom:21,
+      inertia:true
+    });
+    tileLayers.satellite = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom:21,
+      maxNativeZoom:18,
+      attribution:'Tiles &copy; Esri — Source: Esri, Maxar, Earthstar Geographics'
+    });
+    tileLayers.streets = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom:21,
+      maxNativeZoom:19,
+      attribution:'&copy; OpenStreetMap contributors'
+    });
+    tileLayers.terrain = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
+      maxZoom:21,
+      maxNativeZoom:17,
+      attribution:'&copy; OpenStreetMap contributors, SRTM — style: OpenTopoMap'
+    });
+    tileLayers.lines = L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}{r}.png', {
+      maxZoom:21,
+      maxNativeZoom:19,
+      attribution:'&copy; OpenStreetMap contributors &copy; CARTO'
+    });
+    tileLayers[activeLayer].addTo(map);
+
+    var icon = L.divIcon({
+      className:'',
+      html:'<div class="wake-marker"><div class="wake-pulse"></div><div class="wake-heading" id="headingArrow"></div><div class="wake-core"></div></div>',
+      iconSize:[22,22],
+      iconAnchor:[11,11]
+    });
+    userMarker = L.marker([lat,lon], {icon:icon, zIndexOffset:1000}).addTo(map);
+    headingArrowEl = document.getElementById('headingArrow');
+
+    accCircle = L.circle([lat,lon], {
+      radius:20, color:'#00e5a8', weight:1, fillColor:'#00e5a8', fillOpacity:0.08, opacity:0.4
+    }).addTo(map);
+
+    trailLine = L.polyline([], { color:'#00e5a8', weight:2, opacity:0.55 }).addTo(map);
+
+    document.getElementById('zoomIn').onclick = function(){ map.setZoom(map.getZoom()+1); };
+    document.getElementById('zoomOut').onclick = function(){ map.setZoom(map.getZoom()-1); };
+    document.getElementById('recenterBtn').onclick = function(){
+      if(lastFix){ map.flyTo([lastFix.lat, lastFix.lon], Math.max(map.getZoom(),17)); }
+    };
+    els.trailBtn.onclick = function(){
+      trailVisible = !trailVisible;
+      trailLine.setStyle({opacity: trailVisible ? 0.55 : 0});
+      els.trailBtn.classList.toggle('active', trailVisible);
+    };
+    els.trailBtn.classList.add('active');
+
+    els.modeExplore.onclick = function(){ setMode('explore'); };
+    els.modeFollow.onclick = function(){ setMode('follow'); };
+
+    var layerBtn = document.getElementById('layerBtn');
+    var layerPanel = document.getElementById('layerPanel');
+    layerBtn.addEventListener('click', function(e){
+      e.stopPropagation();
+      var open = layerPanel.classList.toggle('open');
+      layerBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+    document.addEventListener('click', function(){
+      layerPanel.classList.remove('open');
+      layerBtn.setAttribute('aria-expanded', 'false');
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('.layer-opt'), function(btn){
+      btn.addEventListener('click', function(e){
+        e.stopPropagation();
+        switchLayer(btn.getAttribute('data-layer'));
+        layerPanel.classList.remove('open');
+        layerBtn.setAttribute('aria-expanded', 'false');
+      });
+    });
+
+    // manual interaction drops out of follow mode automatically
+    map.on('dragstart', function(){ if(mode==='follow') setMode('explore'); });
+  }
+
+  function setMode(m){
+    mode = m;
+    els.modeExplore.classList.toggle('active', m==='explore');
+    els.modeFollow.classList.toggle('active', m==='follow');
+    if(m==='follow'){
+      map.dragging.disable();
+      els.mapEl.classList.remove('no-anim');
+      if(lastFix) map.setView([lastFix.lat, lastFix.lon], Math.max(map.getZoom(),17));
+      applyRotation(lastHeading);
+    } else {
+      map.dragging.enable();
+      applyRotation(0);
+    }
+  }
+
+  function switchLayer(key){
+    if(!tileLayers[key] || key === activeLayer) return;
+    map.removeLayer(tileLayers[activeLayer]);
+    tileLayers[key].addTo(map);
+    activeLayer = key;
+    Array.prototype.forEach.call(document.querySelectorAll('.layer-opt'), function(btn){
+      btn.classList.toggle('active', btn.getAttribute('data-layer') === key);
+    });
+  }
+
+  function applyRotation(headingDeg){
+    if(mode==='follow'){
+      els.mapEl.style.transform = 'translate(-50%,-50%) rotate(' + (-headingDeg) + 'deg)';
+    } else {
+      els.mapEl.style.transform = 'translate(-50%,-50%) rotate(0deg)';
+    }
+  }
+
+  // ---------- geolocation ----------
+  function onPosition(pos){
+    var lat = pos.coords.latitude, lon = pos.coords.longitude;
+    var acc = pos.coords.accuracy || 20;
+    var now = Date.now();
+    lastFixTime = now;
+
+    els.statusDot.classList.remove('stale');
+    els.statusText.textContent = 'LIVE';
+    // (accuracy readout is set below once the filter has run)
+
+    if(firstFix){
+      initMap(lat, lon);
+      firstFix = false;
+      lastTrailLat = lat; lastTrailLon = lon;
+    }
+
+    var filtered = gpsFilter.update(lat, lon, acc, now);
+    dispLat = filtered.lat;
+    dispLon = filtered.lon;
+    var dispAcc = filtered.acc;
+
+    els.latVal.textContent = dispLat.toFixed(5);
+    els.lonVal.textContent = dispLon.toFixed(5);
+
+    userMarker.setLatLng([dispLat, dispLon]);
+    accCircle.setLatLng([dispLat, dispLon]);
+    accCircle.setRadius(dispAcc);
+    els.accVal.textContent = Math.round(dispAcc);
+
+    // distance + speed, computed off the smoothed position so standing
+    // still doesn't silently rack up "phantom" distance from GPS jitter
+    var speedKmh = null;
+    if(pos.coords.speed !== null && pos.coords.speed !== undefined && pos.coords.speed >= 0){
+      speedKmh = pos.coords.speed * 3.6;
+    }
+    if(lastFix){
+      var d = haversine(lastFix.lat, lastFix.lon, dispLat, dispLon);
+      var dt = (now - lastFix.t) / 1000;
+      if(d > Math.max(dispAcc * 0.5, 2)){ totalDistanceM += d; }
+      if(speedKmh === null && dt > 0){
+        speedKmh = (d/dt) * 3.6;
+      }
+      if(d > 2){
+        var brng = bearing(lastFix.lat, lastFix.lon, dispLat, dispLon);
+        if(!compassActive) updateHeading(brng);
+      }
+    } else {
+      speedKmh = 0;
+    }
+    els.speedVal.textContent = (speedKmh || 0).toFixed(1);
+    els.distVal.textContent = (totalDistanceM/1000).toFixed(2);
+
+    // only extend the trail on genuine movement, not on every jittery fix
+    var trailStep = haversine(lastTrailLat, lastTrailLon, dispLat, dispLon);
+    if(trailStep > 3){
+      trailPoints.push([dispLat, dispLon]);
+      if(trailPoints.length > 3000) trailPoints.shift();
+      trailLine.setLatLngs(trailPoints);
+      lastTrailLat = dispLat; lastTrailLon = dispLon;
+    }
+
+    lastFix = {lat:dispLat, lon:dispLon, t:now};
+
+    if(mode==='follow'){
+      map.setView([dispLat, dispLon], map.getZoom(), {animate:true});
+    }
+  }
+
+  function onPositionError(err){
+    var msg = 'Location unavailable.';
+    if(err.code === 1) msg = 'Location permission denied. Enable it in your browser settings to continue.';
+    else if(err.code === 2) msg = 'Position unavailable right now.';
+    else if(err.code === 3) msg = 'Location request timed out.';
+    showError(msg);
+    if(firstFix){
+      els.bootStatus.textContent = msg;
+      els.bootStatus.classList.add('err');
+    }
+  }
+
+  // ---------- compass / device orientation ----------
+  var compassActive = false;
+  function updateHeading(deg){
+    // shortest-path smoothing to avoid the needle snapping through 360/0
+    var diff = ((deg - lastHeading + 540) % 360) - 180;
+    lastHeading = (lastHeading + diff*0.55 + 360) % 360;
+
+    els.compassRose.style.transform = 'rotate(' + (-lastHeading) + 'deg)';
+    els.headingReadout.textContent = Math.round(lastHeading) + '° ' + cardinal(lastHeading);
+    els.headVal.textContent = Math.round(lastHeading) + '°';
+    if(headingArrowEl){
+      headingArrowEl.style.transform = 'rotate(0deg)'; // arrow always points "up" (direction of travel) on marker
+    }
+    if(mode==='follow'){
+      applyRotation(lastHeading);
+    }
+  }
+
+  function handleOrientation(e){
+    var heading = null;
+    if(typeof e.webkitCompassHeading === 'number'){
+      heading = e.webkitCompassHeading; // iOS, already true/magnetic north-relative
+    } else if(e.absolute && e.alpha !== null){
+      heading = 360 - e.alpha;
+    } else if(e.alpha !== null){
+      heading = 360 - e.alpha;
+    }
+    if(heading !== null && !isNaN(heading)){
+      compassActive = true;
+      updateHeading((heading+360)%360);
+    }
+  }
+
+  function requestOrientationPermission(){
+    return new Promise(function(resolve){
+      if(typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function'){
+        DeviceOrientationEvent.requestPermission().then(function(state){
+          if(state === 'granted'){
+            window.addEventListener('deviceorientation', handleOrientation, true);
+          }
+          resolve();
+        }).catch(function(){ resolve(); });
+      } else if('DeviceOrientationEvent' in window){
+        window.addEventListener('deviceorientationabsolute', handleOrientation, true);
+        window.addEventListener('deviceorientation', handleOrientation, true);
+        resolve();
+      } else {
+        resolve();
+      }
+    });
+  }
+
+  // ---------- staleness watchdog ----------
+  function startStaleWatch(){
+    staleCheckInterval = setInterval(function(){
+      if(lastFixTime && (Date.now() - lastFixTime) > 8000){
+        els.statusDot.classList.add('stale');
+        els.statusText.textContent = 'SIGNAL LOST';
+      }
+    }, 2000);
+  }
+
+  // ---------- boot sequence ----------
+  els.startBtn.addEventListener('click', function(){
+    els.startBtn.disabled = true;
+    els.bootStatus.classList.remove('err');
+    els.bootStatus.textContent = 'Requesting permissions…';
+
+    if(!('geolocation' in navigator)){
+      els.bootStatus.textContent = 'This browser does not support geolocation.';
+      els.bootStatus.classList.add('err');
+      els.startBtn.disabled = false;
+      return;
+    }
+
+    requestOrientationPermission().then(function(){
+      els.bootStatus.textContent = 'Waiting for GPS fix…';
+      watchId = navigator.geolocation.watchPosition(onPosition, onPositionError, {
+        enableHighAccuracy:true,
+        maximumAge:1000,
+        timeout:20000
+      });
+      // dismiss boot screen on first good fix
+      var check = setInterval(function(){
+        if(!firstFix){
+          clearInterval(check);
+          els.boot.style.transition = 'opacity .4s ease';
+          els.boot.style.opacity = '0';
+          setTimeout(function(){ els.boot.style.display = 'none'; }, 400);
+          startStaleWatch();
+        }
+      }, 200);
+    });
+  });
+
+})();
+</script>
+</body>
+</html>
